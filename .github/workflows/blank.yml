@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   pull_request:
   workflow_dispatch:
 
@@ -65,6 +65,14 @@ jobs:
           - 'v6.6.4.0'
           - 'v6.6.8.2'
           - 'v6.6.10.3'
+        # These releases have migrations that MySQL 8.4 rejects for non-unique foreign keys.
+        include:
+          - version: 'v6.5.8.9'
+            mysql: mysql:8.0
+          - version: 'v6.5.8.15'
+            mysql: mysql:8.0
+          - version: 'v6.6.0.3'
+            mysql: mysql:8.0
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -72,9 +80,15 @@ jobs:
         uses: ./.
         with:
           shopware-version: '${{ matrix.version }}'
+          mysql-version: ${{ matrix.mysql || 'builtin' }}
           path: 'sw-test'
           install: 'true'
           allow-insecure-versions: 'true'
+      - name: Verify the legacy MySQL version
+        if: matrix.mysql == 'mysql:8.0'
+        run: |
+          set -euo pipefail
+          mysql --batch --skip-column-names --execute 'SELECT VERSION()' | grep -E '^8\.0\.'
       - name: Show version
         working-directory: sw-test
         run: ./bin/console --version
