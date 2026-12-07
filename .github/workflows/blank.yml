@@ -52,6 +52,34 @@ jobs:
           path: 'sw-test'
           allow-insecure-versions: 'true'
 
+  admin-vite-8-cache:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Shopware
+        uses: ./.
+        with:
+          shopware-version: trunk
+          install-admin: 'true'
+          skip-js-build: 'true'
+          node-version: '24'
+          path: 'sw-test'
+      - name: Build with the restored Vite 8 toolchain
+        working-directory: sw-test
+        env:
+          ADMIN_VITE_8: '1'
+        run: composer run build:js:admin
+      - name: Verify Vite 8 output
+        working-directory: sw-test
+        run: |
+          set -euo pipefail
+          for out in src/Administration/Resources/public/administration src/Storefront/Resources/public/administration; do
+            jq -e '.version[1] == 8' "$out/.vite/entrypoints.json"
+            jq -e '[.[] | select(.isEntry)] | length > 0' "$out/.vite/manifest.json"
+            jq -r '.[].file' "$out/.vite/manifest.json" | xargs -I{} test -s "$out/{}"
+          done
+
   version-matrix:
     runs-on: ubuntu-latest
     strategy:
