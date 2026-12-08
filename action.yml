@@ -300,8 +300,10 @@ runs:
       if: ${{ inputs.install-admin == 'true' }}
       id: admin-node-cache
       with:
-        path: ${{ inputs.path || '.' }}/src/Administration/Resources/app/administration/node_modules
-        key: admin-node-modules-${{ runner.os }}-${{ hashFiles(format('{0}/src/Administration/Resources/app/administration/package-lock.json', inputs.path || '.')) }}
+        path: |
+          ${{ inputs.path || '.' }}/src/Administration/Resources/app/administration/node_modules
+          ${{ inputs.path || '.' }}/src/Administration/Resources/app/administration/build/vite-8/node_modules
+        key: admin-node-modules-v2-${{ runner.os }}-${{ hashFiles(format('{0}/src/Administration/Resources/app/administration/package-lock.json', inputs.path || '.'), format('{0}/src/Administration/Resources/app/administration/build/vite-8/package-lock.json', inputs.path || '.')) }}
 
     - name: Install dependencies (if the cached directory was not found)
       if: ${{ inputs.install-admin == 'true' && steps.admin-node-cache.outputs.cache-hit != 'true' }}
