@@ -93,7 +93,7 @@ jobs:
           - 'v6.6.4.0'
           - 'v6.6.8.2'
           - 'v6.6.10.3'
-          # Has a Composer policy section and a dev dependency with advisories
+          # Sets policy.advisories and requires a dev dependency with advisories
           - 'v6.7.17.0'
         # These releases have migrations that MySQL 8.4 rejects for non-unique foreign keys.
         include:
