@@ -101,9 +101,7 @@ runs:
 
     - name: Prepare session dir
       shell: bash
-      run: |
-        mkdir -p /tmp/php-sessions
-        sudo git config --system checkout.workers 0 || true
+      run: mkdir -p /tmp/php-sessions
 
     # PHP versions that are not preinstalled on the runner image (for example 8.2) are
     # downloaded, and their extensions installed with apt, on every run. That fails
