@@ -32,7 +32,7 @@ inputs:
   php-ini-values:
     description: "PHP ini values to set"
     required: false
-    default: "session.gc_probability=0,session.save_path=/tmp/php-sessions,opcache.enable_cli=1,opcache.file_cache=/tmp/php-opcache,opcache.revalidate_freq=0,opcache.jit=disable,opcache.jit_buffer_size=0"
+    default: "session.gc_probability=0,session.save_path=/tmp/php-sessions"
   php-fake-version:
     description: "Fake the version for composer"
     required: false
@@ -99,9 +99,9 @@ runs:
   steps:
     - uses: runs-on/action@46910bf61b41721b0579f237e186afb35477007a # ratchet:runs-on/action@v2.3.0
 
-    - name: Prepare PHP directories
+    - name: Prepare session dir
       shell: bash
-      run: mkdir -p /tmp/php-sessions /tmp/php-opcache
+      run: mkdir -p /tmp/php-sessions
 
     # PHP versions that are not preinstalled on the runner image (for example 8.2) are
     # downloaded, and their extensions installed with apt, on every run. That fails
