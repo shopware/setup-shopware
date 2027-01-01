@@ -98,6 +98,17 @@ runs:
   using: "composite"
   steps:
     - uses: runs-on/action@46910bf61b41721b0579f237e186afb35477007a # ratchet:runs-on/action@v2.3.0
+
+    - name: Start MySQL in background
+      if: (inputs.mysql-version == 'builtin' && !github.event.act) || (inputs.mysql-version != 'builtin' && inputs.mysql-version != 'skip')
+      shell: bash
+      env:
+        MYSQL_VERSION: ${{ inputs.mysql-version }}
+      run: |
+        rm -f /tmp/setup-shopware-mysql.log /tmp/setup-shopware-mysql.rc /tmp/setup-shopware-mysql.pid
+        nohup bash "${{ github.action_path }}/scripts/mysql.sh" start >/tmp/setup-shopware-mysql.log 2>&1 </dev/null &
+        echo $! > /tmp/setup-shopware-mysql.pid
+
     - name: Clone Shopware
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # ratchet:actions/checkout@v7
       with:
@@ -233,63 +244,6 @@ runs:
       shell: bash
       run: mkdir -p /tmp/php-sessions
 
-    - name: Start Default MySQL
-      if: inputs.mysql-version == 'builtin' && !github.event.act
-      shell: bash
-      run: |
-        sudo tee /etc/mysql/mysql.conf.d/99-setup-shopware-perf.cnf >/dev/null <<'EOF'
-        [mysqld]
-        skip-log-bin
-        sync_binlog = 0
-        innodb_flush_log_at_trx_commit = 0
-        innodb_doublewrite = 0
-        innodb_buffer_pool_size = 512M
-        innodb_log_buffer_size = 64M
-        innodb_stats_persistent = OFF
-        performance_schema = OFF
-        tmpdir = /tmp/mysql-tmp
-        EOF
-        sudo mkdir -p /tmp/mysql-tmp
-        sudo mount -t tmpfs tmpfs /tmp/mysql-tmp -o size=512M,noatime,mode=1777
-        sudo mv /var/lib/mysql /var/lib/mysql-old
-        sudo mkdir /var/lib/mysql
-        sudo mount -t tmpfs tmpfs /var/lib/mysql -o size=2G,noatime
-        sudo -u mysql mysqld --datadir=/var/lib/mysql --default-time-zone=SYSTEM --initialize-insecure
-        sudo systemctl start mysql
-        mysql -u root -e "ALTER INSTANCE DISABLE INNODB REDO_LOG;" 2>/dev/null || true
-        echo "::group::MySQL performance settings"
-        mysql -u root -e "
-          SELECT @@version AS version, @@log_bin AS log_bin, @@innodb_flush_log_at_trx_commit AS trx_commit,
-                 @@innodb_doublewrite AS doublewrite, @@innodb_buffer_pool_size AS buffer_pool,
-                 @@innodb_stats_persistent AS stats_persistent, @@performance_schema AS perf_schema, @@tmpdir AS tmpdir;
-          SHOW STATUS LIKE 'Innodb_redo_log_enabled';
-        "
-        echo "::endgroup::"
-
-    - name: Start External MySQL
-      if: inputs.mysql-version != 'builtin' && inputs.mysql-version != 'skip'
-      shell: bash
-      run: |
-        docker run \
-          --name mysql \
-          -p 3306:3306 \
-          -e MYSQL_ALLOW_EMPTY_PASSWORD=yes \
-          -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes \
-          -e MYSQL_INITDB_SKIP_TZINFO=1 \
-          -e MARIADB_INITDB_SKIP_TZINFO=1 \
-          --tmpfs /var/lib/mysql:rw,noatime,size=2G \
-          --tmpfs /tmp:rw,noatime,size=512M \
-          -d \
-          ${{ inputs.mysql-version }} \
-          --skip-log-bin \
-          --sync-binlog=0 \
-          --innodb-flush-log-at-trx-commit=0 \
-          --innodb-doublewrite=0 \
-          --innodb-buffer-pool-size=512M \
-          --innodb-log-buffer-size=64M \
-          --innodb-stats-persistent=OFF \
-          --performance-schema=OFF
-
     - uses: "ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda" # ratchet:ramsey/composer-install@v4
       with:
         custom-cache-key: ${{ runner.os }}-setup-shopware-composer-${{ inputs.php-version }}-${{ hashFiles('composer.json', 'custom/plugins/**/composer.json') }}
@@ -399,37 +353,11 @@ runs:
           fs.writeFileSync(`${os.homedir()}/.my.cnf`, myFileContent);
 
     - name: Wait for MySQL
-      if: inputs.mysql-version != 'builtin' && inputs.mysql-version != 'skip'
+      if: (inputs.mysql-version == 'builtin' && !github.event.act) || (inputs.mysql-version != 'builtin' && inputs.mysql-version != 'skip')
       shell: bash
-      run: |
-        if docker exec mysql mariadb --version >/dev/null 2>&1; then
-          admin_cmd="mariadb-admin"
-          client_cmd="mariadb"
-          is_mariadb=1
-        else
-          admin_cmd="mysqladmin"
-          client_cmd="mysql"
-          is_mariadb=0
-        fi
-        while ! docker exec mysql "$admin_cmd" ping -h 127.0.0.1 --silent >/dev/null 2>&1; do
-          if [ "$(docker inspect -f '{{.State.Running}}' mysql)" != "true" ]; then
-            echo "::error::MySQL container exited unexpectedly"
-            docker logs mysql
-            exit 1
-          fi
-          sleep 0.2
-        done
-        if [ "$is_mariadb" -eq 0 ]; then
-          docker exec mysql "$client_cmd" -u root -e "ALTER INSTANCE DISABLE INNODB REDO_LOG;" 2>/dev/null || true
-        fi
-        echo "::group::MySQL performance settings"
-        docker exec mysql "$client_cmd" -u root -e "
-          SELECT @@version AS version, @@log_bin AS log_bin, @@innodb_flush_log_at_trx_commit AS trx_commit,
-                 @@innodb_doublewrite AS doublewrite, @@innodb_buffer_pool_size AS buffer_pool,
-                 @@innodb_stats_persistent AS stats_persistent, @@performance_schema AS perf_schema, @@tmpdir AS tmpdir;
-          SHOW STATUS LIKE 'Innodb_redo_log_enabled';
-        "
-        echo "::endgroup::"
+      env:
+        MYSQL_VERSION: ${{ inputs.mysql-version }}
+      run: bash "${{ github.action_path }}/scripts/mysql.sh" wait
 
     - name: Setup Shopware Environment Variables
       shell: bash
