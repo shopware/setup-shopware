@@ -32,7 +32,7 @@ inputs:
   php-ini-values:
     description: "PHP ini values to set"
     required: false
-    default: "session.gc_probability=0,session.save_path=/tmp/php-sessions,opcache.enable_cli=1,opcache.file_cache=/tmp/php-opcache,opcache.jit=0"
+    default: "session.gc_probability=0,session.save_path=/tmp/php-sessions,opcache.enable_cli=1,opcache.file_cache=/tmp/php-opcache,opcache.revalidate_freq=0,opcache.jit=disable,opcache.jit_buffer_size=0"
   php-fake-version:
     description: "Fake the version for composer"
     required: false
@@ -99,6 +99,63 @@ runs:
   steps:
     - uses: runs-on/action@46910bf61b41721b0579f237e186afb35477007a # ratchet:runs-on/action@v2.3.0
 
+    - name: Prepare PHP directories
+      shell: bash
+      run: mkdir -p /tmp/php-sessions /tmp/php-opcache
+
+    # PHP versions that are not preinstalled on the runner image (for example 8.2) are
+    # downloaded, and their extensions installed with apt, on every run. That fails
+    # intermittently. fail-fast makes setup-php fail the step when an extension
+    # cannot be installed, instead of a later composer error, so the single retry
+    # below covers both failure modes.
+    - name: Setup PHP
+      id: setup-php
+      continue-on-error: true
+      uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # ratchet:shivammathur/setup-php@2.37.2
+      env:
+        fail-fast: true
+      with:
+        php-version: ${{ inputs.php-version }}
+        extensions: ${{ inputs.php-extensions }}
+        ini-values: ${{ inputs.php-ini-values }}
+
+    # setup-php hides the output of the failing download or apt call, so log what we can.
+    - name: Collect PHP setup diagnostics
+      if: steps.setup-php.outcome == 'failure'
+      shell: bash
+      env:
+        PHP_VERSION: ${{ inputs.php-version }}
+      run: |
+        echo "::warning title=setup-php::PHP ${PHP_VERSION} setup failed on the first attempt, retrying once"
+        . /etc/os-release
+        echo "::group::Installed PHP ${PHP_VERSION} packages"
+        dpkg -l "php${PHP_VERSION}*" 2>/dev/null | tail -n +6 || true
+        echo "::endgroup::"
+        echo "::group::apt candidates"
+        apt-cache policy "php${PHP_VERSION}-cli" "php${PHP_VERSION}-gd" "php${PHP_VERSION}-bcmath" 2>/dev/null || true
+        echo "::endgroup::"
+        echo "::group::Download endpoints"
+        for url in \
+          "https://ppa.launchpadcontent.net/ondrej/php/ubuntu/dists/${VERSION_CODENAME}/InRelease" \
+          "https://github.com/shivammathur/php-ubuntu/releases/download/builds/php_${PHP_VERSION}-nts+ubuntu${VERSION_ID}.tar.zst" \
+          "https://artifacts.setup-php.com/php-ubuntu/php_${PHP_VERSION}-nts+ubuntu${VERSION_ID}.tar.zst"; do
+          curl -sS -o /dev/null -L -r 0-0 --max-time 30 -w "%{http_code} %{time_total}s ${url}\n" "$url" || echo "unreachable ${url}"
+        done
+        echo "::endgroup::"
+
+    - name: Setup PHP (retry)
+      if: steps.setup-php.outcome == 'failure'
+      uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # ratchet:shivammathur/setup-php@2.37.2
+      env:
+        fail-fast: true
+      with:
+        php-version: ${{ inputs.php-version }}
+        extensions: ${{ inputs.php-extensions }}
+        ini-values: ${{ inputs.php-ini-values }}
+
+    # Start MySQL after Setup PHP finishes so setup-php's package/library updates
+    # cannot race with background shell commands, while still overlapping MySQL
+    # initialization/image pull with checkout, Symfony CLI, and Composer install.
     - name: Start MySQL in background
       if: (inputs.mysql-version == 'builtin' && !github.event.act) || (inputs.mysql-version != 'builtin' && inputs.mysql-version != 'skip')
       shell: bash
@@ -183,60 +240,6 @@ runs:
       shell: bash
       working-directory: ${{ inputs.path }}
       run: rm -rf vendor-bin
-
-    - name: Prepare PHP directories
-      shell: bash
-      run: mkdir -p /tmp/php-sessions /tmp/php-opcache
-
-    # PHP versions that are not preinstalled on the runner image (for example 8.2) are
-    # downloaded, and their extensions installed with apt, on every run. That fails
-    # intermittently. fail-fast makes setup-php fail the step when an extension
-    # cannot be installed, instead of a later composer error, so the single retry
-    # below covers both failure modes.
-    - name: Setup PHP
-      id: setup-php
-      continue-on-error: true
-      uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # ratchet:shivammathur/setup-php@2.37.2
-      env:
-        fail-fast: true
-      with:
-        php-version: ${{ inputs.php-version }}
-        extensions: ${{ inputs.php-extensions }}
-        ini-values: ${{ inputs.php-ini-values }}
-
-    # setup-php hides the output of the failing download or apt call, so log what we can.
-    - name: Collect PHP setup diagnostics
-      if: steps.setup-php.outcome == 'failure'
-      shell: bash
-      env:
-        PHP_VERSION: ${{ inputs.php-version }}
-      run: |
-        echo "::warning title=setup-php::PHP ${PHP_VERSION} setup failed on the first attempt, retrying once"
-        . /etc/os-release
-        echo "::group::Installed PHP ${PHP_VERSION} packages"
-        dpkg -l "php${PHP_VERSION}*" 2>/dev/null | tail -n +6 || true
-        echo "::endgroup::"
-        echo "::group::apt candidates"
-        apt-cache policy "php${PHP_VERSION}-cli" "php${PHP_VERSION}-gd" "php${PHP_VERSION}-bcmath" 2>/dev/null || true
-        echo "::endgroup::"
-        echo "::group::Download endpoints"
-        for url in \
-          "https://ppa.launchpadcontent.net/ondrej/php/ubuntu/dists/${VERSION_CODENAME}/InRelease" \
-          "https://github.com/shivammathur/php-ubuntu/releases/download/builds/php_${PHP_VERSION}-nts+ubuntu${VERSION_ID}.tar.zst" \
-          "https://artifacts.setup-php.com/php-ubuntu/php_${PHP_VERSION}-nts+ubuntu${VERSION_ID}.tar.zst"; do
-          curl -sS -o /dev/null -L -r 0-0 --max-time 30 -w "%{http_code} %{time_total}s ${url}\n" "$url" || echo "unreachable ${url}"
-        done
-        echo "::endgroup::"
-
-    - name: Setup PHP (retry)
-      if: steps.setup-php.outcome == 'failure'
-      uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # ratchet:shivammathur/setup-php@2.37.2
-      env:
-        fail-fast: true
-      with:
-        php-version: ${{ inputs.php-version }}
-        extensions: ${{ inputs.php-extensions }}
-        ini-values: ${{ inputs.php-ini-values }}
 
     - name: Install Symfony CLI
       uses: jaxxstorm/action-install-gh-release@25e24d2d23ae098373794ef1d6faecb48ee52da8 # ratchet:jaxxstorm/action-install-gh-release@v3.0.0
@@ -412,11 +415,10 @@ runs:
       shell: bash
       working-directory: ${{ inputs.path }}
       run: |
-        php_cmd=(php -d pcov.enabled=0 -d opcache.enable_cli=1 -d opcache.jit=tracing -d opcache.jit_buffer_size=64M)
         if grep -q "'sync'" src/Storefront/Theme/Command/ThemeChangeCommand.php 2>/dev/null || bin/console theme:change --help | grep -Eq '^\s+--sync'; then
-          "${php_cmd[@]}" bin/console theme:change --sync --all Storefront
+          bin/console theme:change --sync --all Storefront
         else
-          "${php_cmd[@]}" bin/console theme:change --all Storefront
+          bin/console theme:change --all Storefront
         fi
 
     - name: Start Webserver
