@@ -5,6 +5,12 @@ LOG_FILE="/tmp/setup-shopware-mysql.log"
 RC_FILE="/tmp/setup-shopware-mysql.rc"
 PID_FILE="/tmp/setup-shopware-mysql.pid"
 
+now_ms() {
+  local sec frac
+  IFS='. ' read -r sec frac _ < /proc/uptime
+  echo $((sec * 1000 + 10#${frac}0))
+}
+
 start_builtin() {
   local conf_dir="/etc/mysql/mysql.conf.d"
   if [ ! -d "$conf_dir" ]; then
@@ -16,12 +22,19 @@ start_builtin() {
 skip-log-bin
 sync_binlog = 0
 innodb_flush_log_at_trx_commit = 0
+innodb_flush_log_at_timeout = 60
 innodb_doublewrite = 0
 innodb_file_per_table = 0
 innodb_adaptive_hash_index = OFF
 innodb_buffer_pool_size = 512M
+innodb_buffer_pool_dump_at_shutdown = OFF
+innodb_buffer_pool_load_at_startup = OFF
 innodb_log_buffer_size = 64M
+innodb_max_dirty_pages_pct = 90
+innodb_max_dirty_pages_pct_lwm = 0
 innodb_stats_persistent = OFF
+innodb_checksum_algorithm = none
+innodb_flush_sync = OFF
 table_open_cache = 8000
 table_definition_cache = 4000
 performance_schema = OFF
@@ -39,9 +52,27 @@ EOF
 }
 
 start_external() {
+  local net_args=()
+  if [ "${USE_HOST_NETWORK:-false}" = "true" ]; then
+    net_args=(--network host)
+  else
+    net_args=(-p 3306:3306)
+  fi
+
+  local extra_args=()
+  case "$MYSQL_VERSION" in
+    *mariadb*) ;;
+    *)
+      extra_args+=(
+        --innodb-checksum-algorithm=none
+        --innodb-flush-sync=OFF
+      )
+      ;;
+  esac
+
   docker run \
     --name mysql \
-    -p 3306:3306 \
+    "${net_args[@]}" \
     -e MYSQL_ALLOW_EMPTY_PASSWORD=yes \
     -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=yes \
     -e MYSQL_INITDB_SKIP_TZINFO=1 \
@@ -53,15 +84,21 @@ start_external() {
     --skip-log-bin \
     --sync-binlog=0 \
     --innodb-flush-log-at-trx-commit=0 \
+    --innodb-flush-log-at-timeout=60 \
     --innodb-doublewrite=0 \
     --innodb-file-per-table=0 \
     --innodb-adaptive-hash-index=OFF \
     --innodb-buffer-pool-size=512M \
+    --innodb-buffer-pool-dump-at-shutdown=OFF \
+    --innodb-buffer-pool-load-at-startup=OFF \
     --innodb-log-buffer-size=64M \
+    --innodb-max-dirty-pages-pct=90 \
+    --innodb-max-dirty-pages-pct-lwm=0 \
     --innodb-stats-persistent=OFF \
     --table-open-cache=8000 \
     --table-definition-cache=4000 \
-    --performance-schema=OFF
+    --performance-schema=OFF \
+    "${extra_args[@]}"
 
   local admin_cmd client_cmd is_mariadb
   if docker exec mysql mariadb --version >/dev/null 2>&1; then
@@ -92,13 +129,13 @@ START_TS=0
 on_start_exit() {
   local rc=$?
   local end_ts
-  end_ts=$(date +%s%3N)
+  end_ts=$(now_ms)
   echo "MySQL background startup finished in $((end_ts - START_TS))ms (exit=$rc)"
   echo "$rc" > "${RC_FILE}.tmp" && mv "${RC_FILE}.tmp" "$RC_FILE"
 }
 
 cmd_start() {
-  START_TS=$(date +%s%3N)
+  START_TS=$(now_ms)
   trap on_start_exit EXIT
 
   if [ "$MYSQL_VERSION" = "builtin" ]; then
@@ -110,7 +147,7 @@ cmd_start() {
 
 cmd_wait() {
   local wait_start
-  wait_start=$(date +%s%3N)
+  wait_start=$(now_ms)
   local pid=""
   if [ -f "$PID_FILE" ]; then
     pid=$(cat "$PID_FILE")
@@ -131,7 +168,7 @@ cmd_wait() {
 
   local rc wait_end
   rc=$(cat "$RC_FILE")
-  wait_end=$(date +%s%3N)
+  wait_end=$(now_ms)
 
   if [ "$rc" -ne 0 ]; then
     echo "::error::MySQL startup failed (exit=$rc)"

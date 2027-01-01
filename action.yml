@@ -32,7 +32,7 @@ inputs:
   php-ini-values:
     description: "PHP ini values to set"
     required: false
-    default: "session.gc_probability=0,session.save_path=/tmp/php-sessions"
+    default: "session.gc_probability=0,session.save_path=/tmp/php-sessions,opcache.enable_cli=1,opcache.file_cache=/tmp/php-opcache,opcache.jit=0"
   php-fake-version:
     description: "Fake the version for composer"
     required: false
@@ -104,6 +104,7 @@ runs:
       shell: bash
       env:
         MYSQL_VERSION: ${{ inputs.mysql-version }}
+        USE_HOST_NETWORK: ${{ runner.os == 'Linux' && !github.event.act }}
       run: |
         rm -f /tmp/setup-shopware-mysql.log /tmp/setup-shopware-mysql.rc /tmp/setup-shopware-mysql.pid
         nohup bash "${{ github.action_path }}/scripts/mysql.sh" start >/tmp/setup-shopware-mysql.log 2>&1 </dev/null &
@@ -183,6 +184,10 @@ runs:
       working-directory: ${{ inputs.path }}
       run: rm -rf vendor-bin
 
+    - name: Prepare PHP directories
+      shell: bash
+      run: mkdir -p /tmp/php-sessions /tmp/php-opcache
+
     # PHP versions that are not preinstalled on the runner image (for example 8.2) are
     # downloaded, and their extensions installed with apt, on every run. That fails
     # intermittently. fail-fast makes setup-php fail the step when an extension
@@ -240,14 +245,21 @@ runs:
         tag: v5.17.1
         cache: enable
 
-    - name: Prepare session dir
-      shell: bash
-      run: mkdir -p /tmp/php-sessions
-
-    - uses: "ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda" # ratchet:ramsey/composer-install@v4
+    - name: Cache Composer dependencies
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # ratchet:actions/cache@v6
       with:
-        custom-cache-key: ${{ runner.os }}-setup-shopware-composer-${{ inputs.php-version }}-${{ hashFiles('composer.json', 'custom/plugins/**/composer.json') }}
-        working-directory: ${{ inputs.path }}
+        path: ~/.cache/composer
+        key: ${{ runner.os }}-setup-shopware-composer-${{ inputs.php-version }}-${{ hashFiles(format('{0}/composer.json', inputs.path || '.'), format('{0}/composer.lock', inputs.path || '.'), format('{0}/custom/plugins/**/composer.json', inputs.path || '.')) }}
+        restore-keys: |
+          ${{ runner.os }}-setup-shopware-composer-${{ inputs.php-version }}-
+
+    - name: Install Composer dependencies
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        COMPOSER_NO_INTERACTION: "1"
+        COMPOSER_NO_AUDIT: "1"
+      run: COMPOSER_CACHE_DIR="$HOME/.cache/composer" composer install --no-interaction --no-progress --ansi
 
     # GitHub Actions now issues ghs_ installation tokens with JWT-style segments
     # that older composer/composer rejects. Composer 2.10+ removed that validation
@@ -400,10 +412,11 @@ runs:
       shell: bash
       working-directory: ${{ inputs.path }}
       run: |
-        if bin/console theme:change --help | egrep -q '^\s+--sync'; then
-          bin/console theme:change --sync --all Storefront
+        php_cmd=(php -d pcov.enabled=0 -d opcache.enable_cli=1 -d opcache.jit=tracing -d opcache.jit_buffer_size=64M)
+        if grep -q "'sync'" src/Storefront/Theme/Command/ThemeChangeCommand.php 2>/dev/null || bin/console theme:change --help | grep -Eq '^\s+--sync'; then
+          "${php_cmd[@]}" bin/console theme:change --sync --all Storefront
         else
-          bin/console theme:change --all Storefront
+          "${php_cmd[@]}" bin/console theme:change --all Storefront
         fi
 
     - name: Start Webserver
